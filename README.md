@@ -466,3 +466,75 @@ Selected model: Gaussian S2, scale 2.0, threshold 0.2.
 - There are only 40 abnormal samples, so the estimates for the abnormal class, especially its variance, are unstable.
 - The naïve independence assumption is only approximate: temperature and power are correlated in summer.
 - Abnormal days are almost entirely seasonal (summer). The model may be learning "hot day" rather than a general abnormal pattern.
+
+## 6. Extension: Gaussian Mixture Naïve Bayes Trained with EM
+
+### 6.1 Motivation
+
+In the basic Gaussian NB, `training()` computes the mean and variance with a closed-form formula (maximum likelihood estimation). Because the answer comes out in one step, there is no iterative training.
+
+The EDA shows that **the power of abnormal days has two peaks**, one around 220 and one around 330 (`gmm_results/03_power_mixture.png`). A single Gaussian cannot represent this shape. We therefore model each class-conditional distribution as a **mixture of k Gaussians** and learn it with the **EM (Expectation–Maximization) algorithm**.
+
+- The Naïve Bayes structure is unchanged: P(y | x) ∝ P(y) ∏ P(xᵢ | y). Only P(xᵢ | y) changes, from one Gaussian to a mixture:
+  P(xᵢ | y) = Σⱼ wⱼ · N(xᵢ; μⱼ, σⱼ²)
+- With k = 1 the model is identical to the Gaussian NB of S3, and gives the same result (95 / 87 / 70).
+- EM uses **only the real training data**. No synthetic data is generated. What EM estimates is the hidden variable: which component each real data point belongs to.
+
+### 6.2 EM algorithm (`fit_gmm_1d()` in `bayes_gmm_s3.py`)
+
+The following runs for each class and each feature (3 features).
+
+1. **Initialization**: component means at evenly spaced quantiles of the data, all variances equal to the feature variance, equal weights. The initialization is deterministic, so results are reproducible.
+2. **E-step**: for each real data point, compute the probability that it belongs to each component (the responsibility):
+   r_ij = wⱼ N(xᵢ; μⱼ, σⱼ²) / Σₗ wₗ N(xᵢ; μₗ, σₗ²)
+3. **M-step**: re-estimate each component from the real data, weighted by the responsibilities:
+   wⱼ = Σᵢ r_ij / n, μⱼ = Σᵢ r_ij xᵢ / Σᵢ r_ij, σⱼ² = Σᵢ r_ij (xᵢ − μⱼ)² / Σᵢ r_ij
+4. Repeat steps 2–3. Stop when the average log-likelihood improves by less than 1e-6, or after 300 iterations.
+
+A variance floor (1e-3 × the feature variance) prevents a component from collapsing onto a single point.
+
+### 6.3 Training logs
+
+```text
+INFO:__main__:[Training] class 1 (abnormal): 40 samples, prior P(y=1) = 0.1096
+INFO:__main__:[EM] class 1 / power converged after 29 iterations, avg log-likelihood -5.7821 -> -5.5107
+INFO:__main__:[Training]   power              weight = 0.360, mean =   220.743, std =   14.798
+INFO:__main__:[Training]   power              weight = 0.640, mean =   331.851, std =   62.223
+```
+
+EM split the abnormal-day power into a low-consumption group (mean 221, 36%) and a high-consumption group (mean 332, 64%). This matches the two peaks in the EDA. Run with `-l DEBUG` to see the log-likelihood of every EM iteration.
+
+### 6.4 How to run
+
+```bash
+python bayes_gmm_s3.py -t training.csv -u testing.csv          # k = 2 (default)
+python bayes_gmm_s3.py -t training.csv -u testing.csv -k 3     # choose k
+python bayes_gmm_s3.py -t training.csv -u testing.csv -l DEBUG # log every EM iteration
+python gmm_tuning.py                                           # k tuning + graphs → gmm_results/
+```
+
+| File | Role |
+|---|---|
+| `bayes_gmm_s3.py` | Gaussian mixture NB trained with EM (features of S3 = the final dataset). Runs with the original CSVs like the other `bayes_*.py` files. |
+| `gmm_tuning.py` | Selects k (1–5) by 5-fold CV on 2021 (balanced accuracy). Saves the k-tuning, EM-convergence and power-mixture graphs to `gmm_results/`. |
+
+### 6.5 Results
+
+Choosing the number of components k (`gmm_results/01_k_tuning.png`). k is selected on 2021 CV only; the 2022 test scores are for reference.
+
+| k | CV Precision | CV Recall | CV Balanced Acc. | Test Accuracy | Test Precision | Test Recall |
+|---|---|---|---|---|---|---|
+| 1 (= Gaussian S3) | 82.73 | 77.5 | 87.52 | 94.79 | 86.84 | 70.21 |
+| **2** | **90.56** | **80.0** | **89.38** | **96.71** | **97.30** | **76.60** |
+| 3 | 87.14 | 77.5 | 87.98 | 95.34 | 94.12 | 68.09 |
+| 4 | 88.33 | 77.5 | 87.98 | 95.34 | 94.12 | 68.09 |
+| 5 | 88.33 | 75.0 | 86.73 | 95.34 | 91.67 | 70.21 |
+
+- **k = 2 is best in CV** and also gives the best 2022 test result. This is consistent with the two power peaks in the EDA.
+- Compared with the single Gaussian (k = 1), on the 2022 test set:
+  - precision rises from 86.8% to 97.3%
+  - recall rises from 70.2% to 76.6%
+  - accuracy rises from 94.8% to 96.7%
+  - only one false alarm remains (37 days flagged as abnormal, 36 of them correct)
+- With k ≥ 3, the performance drops again. The abnormal class has only 40 samples, and too many components start fitting noise (overfitting).
+- **EM convergence** (`gmm_results/02_em_convergence.png`): the log-likelihood increases at every iteration and then levels off. The normal-class power reached the 300-iteration limit, but its log-likelihood was already almost flat.
