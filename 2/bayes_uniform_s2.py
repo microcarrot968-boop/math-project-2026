@@ -2,10 +2,20 @@ import os
 import sys
 import argparse
 import logging
+import time
+
+logger = logging.getLogger(__name__)
+
+FEATURE_NAMES = ['power', 'avg (temperature)']
+CLASS_NAMES = {0: "normal", 1: "abnormal"}
 
 def training(instances, labels):
     # Step 1. Select features: Power + Average Temperature
     X = [[row[7], row[1]] for row in instances]
+
+    start = time.time()
+    logger.info("[Training] started: %d samples, %d feature(s) %s, model = Uniform",
+                len(X), len(FEATURE_NAMES), FEATURE_NAMES)
 
     # Step 2. Calculate prior and feature ranges for each class
     parameters = {}
@@ -24,7 +34,13 @@ def training(instances, labels):
             maximums.append(max(values))
 
         parameters[c] = (prior, minimums, maximums)
+        logger.info("[Training] class %d (%s): %d samples, prior P(y=%d) = %.4f",
+                    c, CLASS_NAMES[c], len(X_c), c, prior)
+        for name, low, high in zip(FEATURE_NAMES, minimums, maximums):
+            logger.info("[Training]   %-18s min = %9.3f, max = %9.3f, width = %9.3f",
+                        name, low, high, high - low)
 
+    logger.info("[Training] finished in %.2f ms", (time.time() - start) * 1000)
     return parameters
 
 def predict(instance, parameters):
@@ -118,10 +134,13 @@ def run(train_file, test_file):
     instances, labels = load_raw_data(train_file)
     logging.debug("instances: {}".format(instances))
     logging.debug("labels: {}".format(labels))
+    logger.info("[Data] training file %s: %d instances (normal %d, abnormal %d)",
+                train_file, len(labels), labels.count(0), labels.count(1))
     parameters = training(instances, labels)
 
     # testing phase
     instances, labels = load_raw_data(test_file)
+    logger.info("[Testing] predicting %d instances from %s", len(instances), test_file)
     predictions = []
     for instance in instances:
         result = predict(instance, parameters)
@@ -130,6 +149,9 @@ def run(train_file, test_file):
             sys.exit(1)
 
         predictions.append(result)
+
+    logger.info("[Testing] finished: %d predicted abnormal, %d actual abnormal",
+                predictions.count(1), labels.count(1))
 
     # report
     report(predictions, labels)
