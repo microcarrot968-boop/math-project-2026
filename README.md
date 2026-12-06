@@ -1,3 +1,8 @@
+This repository contains two EL2001 projects:
+
+- **Project 1** (folder `1/`): Cryptographic Communication Protocols. See the sections below.
+- **Project 2** (folder `2/`): Naïve Bayes Outlier Detection. See [Project 2](#project-2-naïve-bayes-outlier-detection).
+
 # Cryptographic Communication Protocols
 
 A Python-based implementation of cryptographic communication protocols using RSA, Diffie–Hellman (DH), and AES.
@@ -260,3 +265,204 @@ Through the implementation of four protocols, this project demonstrates the fund
 Protocol I focuses on RSA key generation and verification. Protocol II combines RSA and AES to establish encrypted communication. Protocol III demonstrates Diffie–Hellman key agreement, while Protocol IV focuses on detecting invalid parameters.
 
 Together, these protocols provide practical experience with asymmetric encryption, symmetric encryption, key exchange, cryptographic validation, and socket-based communication in Python.
+
+---
+
+# Project 2: Naïve Bayes Outlier Detection
+
+Design and implementation of an outlier (abnormal-day) detection system for the energy domain, based on the **Naïve Bayes algorithm implemented from scratch**.
+
+## 1. Task Overview
+
+- **Goal**: classify each day as normal (`label = 0`) or abnormal (`label = 1`) using that day's weather and power-consumption data.
+- **Data** (provided by the course repository):
+
+| File | Period | Rows | Normal | Abnormal |
+|---|---|---|---|---|
+| `training.csv` | 2021 (one row per day) | 365 | 325 | 40 |
+| `testing.csv` | 2022 (one row per day) | 365 | 318 | 47 |
+
+- **Raw columns**: `date`, `avg/max/min (temperature)`, `avg/max/min (humidity)`, `power`, `label`.
+- **Method**: estimate the prior P(y) and the per-class distribution of each feature P(xᵢ | y) from the 2021 data. A 2022 day is classified by comparing the scores
+  `log P(y) + Σ log P(xᵢ | y)` for the two classes.
+- **Two distribution models** are compared:
+  - **Gaussian**: P(xᵢ | y) is a normal distribution with the per-class mean and variance.
+  - **Uniform**: P(xᵢ | y) is 1 / (max − min) inside the per-class [min, max] range and a small floor (1e-12) outside it.
+
+## 2. Features and the Final Dataset
+
+### Feature sets
+
+| Set | Features | Reason |
+|---|---|---|
+| S1 | power | Baseline: the consumption itself |
+| S2 | power, avg (temperature) | Abnormal days concentrate on hot summer days (EDA) |
+| S3 | power, avg (temperature), temperature range (max − min) | Adds the daily temperature swing |
+
+### Final dataset (`final_dataset/`)
+
+`make_dataset.py` builds the final dataset from the raw files. It keeps only **average temperature, power, and temperature range (max − min)**, plus the label.
+
+```text
+date, avg (temperature), power, temperature range, label
+2021-01-01, -4.45, 242.75, 11.1, 0
+```
+
+- `final_dataset/final_training.csv`: 2021, 365 rows.
+- `final_dataset/final_testing.csv`: 2022, 365 rows.
+
+These columns are exactly the features of set **S3**.
+
+## 3. Files and Their Roles
+
+```text
+2/
+├── training.csv, testing.csv     # Provided data (2021 / 2022)
+├── bayes.py                      # Skeleton code provided by the course
+├── make_dataset.py               # Builds the final dataset (avg temp, power, temperature range)
+├── final_dataset/                # Output of make_dataset.py
+├── eda.py                        # Exploratory data analysis → eda_results/
+├── bayes_s1.py                   # Gaussian NB, feature set S1
+├── bayes_s2.py                   # Gaussian NB, feature set S2
+├── bayes_s3.py                   # Gaussian NB, feature set S3
+├── bayes_uniform_s1.py           # Uniform NB, feature set S1
+├── bayes_uniform_s2.py           # Uniform NB, feature set S2
+├── bayes_uniform_s3.py           # Uniform NB, feature set S3
+├── model_comparison.py           # Bar chart of the 6 models' test results → model_results/
+├── parameter_tuning.py           # 5-fold CV hyperparameter tuning on 2021 → tuning_results/
+└── final_evaluation.py           # Retrains the best model, evaluates on 2022 → final_results/
+```
+
+| File | Role |
+|---|---|
+| `bayes_*.py` | Fill in the skeleton's `training()` / `predict()`. `training()` learns the prior and the per-class mean/variance (Gaussian) or min/max (Uniform). `predict()` returns the class with the larger log score. Each file runs on its own with the original CSVs. |
+| `parameter_tuning.py` | Uses only the 2021 data with 5-fold stratified CV. It searches the **threshold** (cutoff on the posterior P(abnormal \| x), 0.1–0.9) and a **distribution parameter**: the standard-deviation **scale** for Gaussian (0.5–2.0) or the range **margin** for Uniform (0–0.3). Models are ranked by balanced accuracy, then precision. |
+| `final_evaluation.py` | Takes the best configuration from `best_parameters.csv`, retrains it on all 2021 data, and compares the default and tuned settings on 2022 (scores, confusion matrices, per-day predictions). |
+| `model_comparison.py` | Plots the test results of the 6 models with default settings. The scores are entered by hand from the `bayes_*.py` outputs. |
+
+### Training logs
+
+Naïve Bayes learns in a single pass: it computes the prior and the distribution parameters directly from the data, with no iterative optimization or epochs. The logs show what is learned at each step.
+
+- **`bayes_*.py`** (INFO level by default):
+  - number of instances and the class counts
+  - the features used
+  - for each class, the prior and the learned parameters (mean/variance or min/max)
+  - the training time
+  - a summary of the testing phase
+- **`parameter_tuning.py`**: one line per fold, showing the train/validation sizes, the number of abnormal days, the prior and the training time. After each model, a line with its best CV setting. `--show-training-details` also prints the learned parameters of every fold.
+- **`final_evaluation.py`**: the learned parameters of the final model, trained on all 2021 data.
+
+Example (`python bayes_s3.py -t training.csv -u testing.csv`):
+
+```text
+INFO:__main__:[Data] training file training.csv: 365 instances (normal 325, abnormal 40)
+INFO:__main__:[Training] started: 365 samples, 3 feature(s) ['power', 'avg (temperature)', 'temperature range'], model = Gaussian
+INFO:__main__:[Training] class 0 (normal): 325 samples, prior P(y=0) = 0.8904
+INFO:__main__:[Training]   power              mean =   206.432, variance =   2508.048 (std = 50.080)
+INFO:__main__:[Training]   avg (temperature)  mean =    12.067, variance =     95.176 (std = 9.756)
+INFO:__main__:[Training]   temperature range  mean =     8.512, variance =      9.287 (std = 3.047)
+INFO:__main__:[Training] class 1 (abnormal): 40 samples, prior P(y=1) = 0.1096
+INFO:__main__:[Training]   power              mean =   291.868, variance =   5401.092 (std = 73.492)
+INFO:__main__:[Training]   avg (temperature)  mean =    27.887, variance =      5.270 (std = 2.296)
+INFO:__main__:[Training]   temperature range  mean =     8.220, variance =      2.535 (std = 1.592)
+INFO:__main__:[Training] finished in 0.21 ms
+INFO:__main__:[Testing] predicting 365 instances from testing.csv
+INFO:__main__:[Testing] finished: 38 predicted abnormal, 47 actual abnormal
+INFO:root:accuracy: 95.0%
+INFO:root:precision: 87.0%
+INFO:root:recall: 70.0%
+```
+
+## 4. How to Run
+
+Requirements: Python 3, `numpy`, `pandas`, `matplotlib`, and `scikit-learn`. scikit-learn is used only for the CV split and the metrics in the tuning and evaluation scripts; the Naïve Bayes models are implemented from scratch.
+
+```bash
+cd 2
+pip install numpy pandas matplotlib scikit-learn
+
+# 1. Build the final dataset
+python make_dataset.py
+
+# 2. Exploratory data analysis
+python eda.py
+
+# 3. Train and test each model (training: 2021, testing: 2022)
+python bayes_s1.py -t training.csv -u testing.csv
+python bayes_s2.py -t training.csv -u testing.csv
+python bayes_s3.py -t training.csv -u testing.csv
+python bayes_uniform_s1.py -t training.csv -u testing.csv
+python bayes_uniform_s2.py -t training.csv -u testing.csv
+python bayes_uniform_s3.py -t training.csv -u testing.csv
+
+# 4. Comparison graph of the 6 models
+python model_comparison.py
+
+# 5. Hyperparameter tuning (2021 only, 5-fold CV)
+python parameter_tuning.py            # add --show-training-details for per-fold parameters
+
+# 6. Final evaluation of the selected model on 2022
+python final_evaluation.py
+```
+
+Step 6 reads `tuning_results/best_parameters.csv`, so run step 5 first.
+
+## 5. Results and Analysis
+
+### 5.1 EDA (`eda_results/`)
+
+- **Temperature separates the classes most clearly.** The mean average temperature is 27.9 °C on abnormal days versus 12.1 °C on normal days. All abnormal days fall between June and September, and 35 of the 40 are in July or August.
+- **Power** is higher on abnormal days on average (291.9 vs 206.4), but the two distributions overlap heavily in the 200–300 range. Power alone is therefore weak.
+- **Temperature range** has similar means in both classes (8.2 vs 8.5), but it is much narrower on abnormal days (std 1.6 vs 3.0). It acts as a secondary feature.
+
+### 5.2 Six models with default settings (2022 test, `model_results/`)
+
+| Distribution | S1 (power) | S2 (+ avg temp) | S3 (+ temp range) |
+|---|---|---|---|
+| Gaussian (acc / prec / rec) | 87 / 44 / 9 | 94 / 80 / 68 | **95 / 87 / 70** |
+| Uniform (acc / prec / rec) | 87 / 0 / 0 | 87 / 0 / 0 | 94 / 76 / 81 |
+
+- Predicting every day as normal already gives 87% accuracy (318/365). **Accuracy alone is not meaningful**, so precision and recall are the key metrics.
+- **Adding features improves results**: S1 → S2 → S3. Adding average temperature helps the most. This agrees with the EDA.
+- **Gaussian vs Uniform**: Uniform's hard [min, max] boundaries fail on S1 and S2, where the class ranges overlap. It detected no abnormal day. With all three features in S3, the ranges become narrow enough that Uniform reaches 81% recall.
+- With default settings, **Gaussian S3** (the final-dataset features) has the best accuracy and precision.
+
+### 5.3 Hyperparameter tuning (2021, 5-fold CV, `tuning_results/`)
+
+Best setting per model, by balanced accuracy:
+
+| Model | Scale / Margin | Threshold | CV Precision | CV Recall | CV Balanced Acc. |
+|---|---|---|---|---|---|
+| Gaussian S2 | scale 2.0 | 0.2 | 54.8 | 97.5 | **93.67** |
+| Gaussian S3 | scale 2.0 | 0.3 | 58.4 | 95.0 | 93.04 |
+| Uniform S2 | margin 0.0 | 0.1 | 60.6 | 92.5 | 92.40 |
+| Uniform S3 | margin 0.0 | 0.1 | 69.8 | 90.0 | 92.38 |
+| Uniform S1 | margin 0.0 | 0.1 | 19.8 | 97.5 | 74.29 |
+| Gaussian S1 | scale 0.5 | 0.7 | 45.5 | 55.0 | 73.19 |
+
+- **Threshold**: lowering it detects abnormal days more readily. Recall rises and precision falls (`01_threshold_tuning.png`).
+- **Scale**: widening the Gaussian (scale 2.0) improves balanced accuracy. The small abnormal class (40 samples) has narrow distributions; widening them keeps 2022 abnormal days that fall slightly outside the 2021 range from being missed.
+- **Gaussian S2 and S3 are within 0.6 percentage points** in CV balanced accuracy. Because the selection rule ranks by balanced accuracy, S2 is chosen as the best overall configuration.
+
+### 5.4 Final evaluation (2022 test, `final_results/`)
+
+Selected model: Gaussian S2, scale 2.0, threshold 0.2.
+
+| Setting | Accuracy | Precision | Recall | Balanced Acc. | TN | FP | FN | TP |
+|---|---|---|---|---|---|---|---|---|
+| Default (scale 1.0, threshold 0.5) | 93.70 | 80.00 | 68.09 | 82.78 | 310 | 8 | 15 | 32 |
+| Tuned (scale 2.0, threshold 0.2) | 89.04 | 54.02 | **100.00** | **93.71** | 278 | 40 | 0 | 47 |
+
+- After tuning, **all 47 abnormal days in 2022 are detected** (recall 100%). Balanced accuracy improves by 10.9 percentage points.
+- The cost is 40 false alarms (FP), and precision drops from 80% to 54%.
+- **Interpretation**:
+  - If missing an abnormal day is costly, as in an outlier-detection system, the tuned setting is preferable.
+  - If false alarms are costly, the default setting, or Gaussian S3 at its default (95 / 87 / 70), is the better choice.
+- The CV results on 2021 and the test results on 2022 agree closely (balanced accuracy 93.67 vs 93.71). The tuning generalizes to the new year rather than overfitting 2021.
+
+### 5.5 Limitations
+
+- There are only 40 abnormal samples, so the estimates for the abnormal class, especially its variance, are unstable.
+- The naïve independence assumption is only approximate: temperature and power are correlated in summer.
+- Abnormal days are almost entirely seasonal (summer). The model may be learning "hot day" rather than a general abnormal pattern.
