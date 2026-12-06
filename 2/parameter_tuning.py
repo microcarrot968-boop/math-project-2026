@@ -1,6 +1,9 @@
 # Parameter tuning for Gaussian and Uniform Naive Bayes
 from pathlib import Path
+import argparse
 import importlib
+import logging
+import time
 from itertools import product
 import numpy as np
 import pandas as pd
@@ -15,6 +18,20 @@ ROOT = Path(__file__).resolve().parent
 THRESHOLDS = np.arange(1, 10) / 10
 SCALES = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
 MARGINS = [0, 0.05, 0.10, 0.15, 0.20, 0.30]
+
+logger = logging.getLogger('parameter_tuning')
+MODEL_MODULES = ['bayes_s1', 'bayes_s2', 'bayes_s3',
+                 'bayes_uniform_s1', 'bayes_uniform_s2', 'bayes_uniform_s3']
+
+
+def setup_logging(level='INFO', show_training_details=False):
+    """Fold-level logs from this script; per-class parameter logs of every
+    fold (30 trainings) only when show_training_details is set."""
+    logging.basicConfig(level=level,
+                        format='%(asctime)s %(levelname)s %(name)s: %(message)s',
+                        datefmt='%H:%M:%S')
+    for name in MODEL_MODULES:
+        logging.getLogger(name).setLevel(level if show_training_details else logging.WARNING)
 
 
 def select_features(rows, feature_set):
@@ -58,6 +75,14 @@ def evaluate(y, predictions):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('-l', '--log', default='INFO',
+                        help='Log level (DEBUG/INFO/WARNING/ERROR/CRITICAL)')
+    parser.add_argument('--show-training-details', action='store_true',
+                        help='Also print the learned parameters of every fold')
+    args = parser.parse_args()
+    setup_logging(args.log, args.show_training_details)
+
     # Step 3. Load only the 2021 training data
     output = ROOT / 'tuning_results'
     output.mkdir(exist_ok=True)
@@ -68,6 +93,8 @@ def main():
     y = np.asarray(labels)
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     folds = list(cv.split(rows, y))
+    logger.info('[Data] training.csv: %d instances (normal %d, abnormal %d), %d-fold stratified CV',
+                len(y), int((y == 0).sum()), int((y == 1).sum()), len(folds))
     results = []
 
     # Step 4. Compare all feature sets, distributions and parameter pairs
@@ -75,11 +102,19 @@ def main():
         prefix = 'bayes_s' if distribution == 'Gaussian' else 'bayes_uniform_s'
         model = importlib.import_module(prefix + str(feature_set))
         values = SCALES if distribution == 'Gaussian' else MARGINS
+        tag = f'[Training] {distribution} S{feature_set}'
+        logger.info('%s: training on %d folds (features %s)', tag, len(folds), model.FEATURE_NAMES)
         fold_data = []
-        for train, val in folds:
+        for k, (train, val) in enumerate(folds, 1):
+            start = time.time()
             parameters = model.training(rows[train].tolist(), y[train].tolist())
             X_val = select_features(rows[val], feature_set)
             fold_data.append((parameters, X_val, y[val]))
+            logger.info('%s fold %d/%d: train=%d (abnormal %d), val=%d (abnormal %d), '
+                        'prior P(abnormal)=%.4f, %.2f ms',
+                        tag, k, len(folds), len(train), int(y[train].sum()),
+                        len(val), int(y[val].sum()), parameters[1][0],
+                        (time.time() - start) * 1000)
         for value in values:
             odds = [log_odds(X, params, distribution, value)
                     for params, X, _ in fold_data]
@@ -90,6 +125,13 @@ def main():
                 accuracy, precision, recall, balanced = np.mean(metrics, axis=0) * 100
                 results.append([distribution, feature_set, value, threshold,
                                 accuracy, precision, recall, balanced])
+        model_rows = [r for r in results if r[0] == distribution and r[1] == feature_set]
+        top = max(model_rows, key=lambda r: (r[7], r[5]))
+        logger.info('%s: tried %d settings, best CV balanced accuracy %.2f%% '
+                    '(%s=%g, threshold=%g, precision %.2f%%, recall %.2f%%)',
+                    tag, len(model_rows), top[7],
+                    'scale' if distribution == 'Gaussian' else 'margin',
+                    top[2], top[3], top[5], top[6])
         print(f'Completed {distribution} S{feature_set}')
 
     columns = ['Distribution', 'Feature Set', 'Scale or Margin', 'Threshold',

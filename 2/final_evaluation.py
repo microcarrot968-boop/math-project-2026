@@ -7,13 +7,16 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay
-from parameter_tuning import select_features, log_odds, evaluate
+from parameter_tuning import select_features, log_odds, evaluate, setup_logging
 
 ROOT = Path(__file__).resolve().parent
 METRICS = ['Accuracy', 'Precision', 'Recall', 'Balanced Accuracy']
 
 
 def main():
+    # Show the training logs of the final model (single training on all 2021 data)
+    setup_logging('INFO', show_training_details=True)
+
     # Step 1. Select the best configuration using training CV results only
     best = pd.read_csv(ROOT / 'tuning_results' / 'best_parameters.csv')
     best = best.sort_values(['Balanced Accuracy', 'Precision'], ascending=False).iloc[0]
